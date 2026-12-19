@@ -11,6 +11,10 @@ from ngxintel.backtest import run_backtest, metrics
 from ngxintel.ledger import connection, record, evaluate, load, summary
 from ngxintel.news import fetch_headlines, ai_news_brief, fetch_filings
 
+@st.cache_data(ttl=900, show_spinner=False)
+def cached_company_headlines(symbol: str, company_name: str):
+    return fetch_headlines(symbol, company_name=company_name)
+
 load_dotenv()
 st.set_page_config(page_title="TradeAssist AI", page_icon="📈", layout="wide", initial_sidebar_state="expanded")
 st.markdown("""<style>
@@ -191,28 +195,38 @@ with tabs[2]:
                 st.write(f"**{k}:** {m['wins']} of {m['resolved']} evaluated target hits ({m['accuracy']:.1f}%).")
 
 with tabs[3]:
-    st.subheader(f"Public financial headlines · {selected}")
-    st.caption("RSS headline feed is an unverified news-discovery tool. Headlines can be stale, duplicated, unrelated or misleading; no headlines enter the historical backtest or numeric signal engine in v0.1.")
-    if st.button("🗞️ Fetch recent headlines"):
+    st.subheader(f"Company news intelligence · {selected}")
+    st.caption("Automatically checks Google News RSS on page load and reuses results for 15 minutes. Searches broadly and across Nairametrics, BusinessDay, TheCable and Premium Times. These are Google-indexed results, not direct publisher APIs; availability and coverage vary.")
+    company_name = st.text_input("Company name (optional; improves matching)", "",
+                                 help="Enter the issuer's full name if its ticker alone is ambiguous.")
+    refresh_news = st.button("🔄 Refresh company news now")
+    if refresh_news:
+        cached_company_headlines.clear()
+        st.session_state.pop("ai_brief", None)
+    news = None
+    if selected.startswith("DEMO_"):
+        st.warning("Synthetic demo symbols are fictional. Switch to CSV or Investo data and select a real NGX ticker to search company news.")
+    else:
         try:
-            st.session_state["headlines"] = fetch_headlines(selected)
+            with st.spinner("Checking recent company headlines…"):
+                news = cached_company_headlines(selected, company_name)
+            st.session_state["headlines"] = news
             st.session_state["headline_symbol"] = selected
-            st.session_state.pop("ai_brief", None)
         except Exception as exc:
-            st.error(str(exc))
-    news = st.session_state.get("headlines")
-    if news is not None and st.session_state.get("headline_symbol") == selected:
+            st.error(f"Could not retrieve headlines: {exc}")
+            news = st.session_state.get("headlines")
+    if news is not None:
         if news.empty:
-            st.info("No matching RSS headlines were returned.")
+            st.info("No matching headlines were returned in the current search window.")
         else:
             st.dataframe(news, use_container_width=True, hide_index=True,
-                         column_config={"url": st.column_config.LinkColumn("Read source")})
-            st.caption("Positive/negative tags are keyword matching, not trained sentiment probabilities. Check original publications and official NGX disclosures.")
+                         column_config={"url": st.column_config.LinkColumn("Read original article")})
+            st.caption("Tags are simple keyword matches, not trained sentiment probabilities. Headlines are not automatically included in the numeric signal engine or backtests.")
             ai_key = st.text_input("Optional OpenAI API key for cautious headline brief",
                                   type="password", value=os.getenv("OPENAI_API_KEY", ""))
             if st.button("✨ Generate AI research brief"):
                 if not ai_key.strip():
-                    st.warning("Enter an OpenAI API key first; the RSS and mechanical scanner need no AI key.")
+                    st.warning("Enter an OpenAI API key first; headline collection itself needs no AI key.")
                 else:
                     try:
                         with st.spinner("Summarising unverified headlines…"):
@@ -222,9 +236,7 @@ with tabs[3]:
                         st.error(f"AI request failed: {exc}")
             if st.session_state.get("ai_brief"):
                 st.markdown(st.session_state["ai_brief"])
-                st.caption("Generated from RSS headlines only; NOT verified company financial information and NOT a trade signal.")
-    else:
-        st.info("Press 'Fetch recent headlines' to begin. Requires internet access.")
+                st.caption("Generated from headlines only; NOT verified company financial information and NOT a trade signal.")
 
     st.divider()
     st.subheader("📑 NGX corporate disclosures")
